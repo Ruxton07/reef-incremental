@@ -9,3 +9,6 @@ sourcemap.json
 
 # Apple
 .DS_Store
+
+# Context files
+agent.md
