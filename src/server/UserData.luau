@@ -1,46 +1,72 @@
 -- Server-only UserData module
--- Stores player data as Attributes on the Player to allow client read access while restricting writes to server
+-- Stores player data in memory using metatables
 
-local UserData = {}
+local Players = game:GetService("Players")
 
-export type Stats = {
+export type UserData = {
 	EquippedItem: string?,
 	Algae: number,
 	Essence: number,
+	
+	-- Methods
+	setEquippedItem: (self: UserData, itemName: string?) -> (),
+	addAlgae: (self: UserData, amount: number) -> (),
+	addEssence: (self: UserData, amount: number) -> (),
+	applyHarvestPacket: (self: UserData, algaeDelta: number, essenceDelta: number) -> (),
+	getSnapshot: (self: UserData) -> { Algae: number, Essence: number, EquippedItem: string? },
 }
 
-local DEFAULTS: Stats = {
-	EquippedItem = "",
-	Algae = 0,
-	Essence = 0,
+type UserDataClass = {
+	new: () -> UserData,
+	get: (player: Player) -> UserData?,
+	_store: { [Player]: UserData },
 }
 
-function UserData.init(player: Player): ()
-	-- Initialize attributes if missing
-	for key, value in pairs(DEFAULTS) do
-		if player:GetAttribute(key) == nil then
-			player:SetAttribute(key, value)
-		end
-	end
+local UserData = {} :: UserDataClass
+UserData.__index = UserData
+UserData._store = {}
+
+-- Create a new UserData instance
+function UserData.new(): UserData
+	local self = setmetatable({
+		EquippedItem = nil,
+		Algae = 0,
+		Essence = 0,
+	}, UserData)
+	
+	return (self :: any) :: UserData
 end
 
-function UserData.get(player: Player): Stats
+-- Get UserData for a player (or create if doesn't exist)
+function UserData.get(player: Player): UserData?
+	if not UserData._store[player] then
+		UserData._store[player] = UserData.new()
+	end
+	return UserData._store[player]
+end
+
+-- Set the equipped item
+function UserData:setEquippedItem(itemName: string?): ()
+	self.EquippedItem = itemName
+end
+
+-- Apply harvest packet (add both algae and essence)
+function UserData:applyHarvestPacket(algaeDelta: number, essenceDelta: number): ()
+	self.Algae = self.Algae + algaeDelta
+	self.Essence = self.Essence + essenceDelta
+end
+
+function UserData:getSnapshot(): { Algae: number, Essence: number, EquippedItem: string? }
 	return {
-		EquippedItem = player:GetAttribute("EquippedItem") or "",
-		Algae = player:GetAttribute("Algae") or 0,
-		Essence = player:GetAttribute("Essence") or 0,
+		Algae = self.Algae,
+		Essence = self.Essence,
+		EquippedItem = self.EquippedItem,
 	}
 end
 
-function UserData.setEquippedItem(player: Player, itemName: string?): ()
-	player:SetAttribute("EquippedItem", itemName or "")
-end
-
-function UserData.addHarvest(player: Player, algaeDelta: number, essenceDelta: number): ()
-	local algae = player:GetAttribute("Algae") or 0
-	local essence = player:GetAttribute("Essence") or 0
-	player:SetAttribute("Algae", algae + algaeDelta)
-	player:SetAttribute("Essence", essence + essenceDelta)
-end
+-- Clean up when player leaves
+Players.PlayerRemoving:Connect(function(player: Player): ()
+	UserData._store[player] = nil
+end)
 
 return UserData

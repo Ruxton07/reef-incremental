@@ -5,16 +5,21 @@ local Players = game:GetService("Players")
 
 local Remotes = ReplicatedStorage:WaitForChild("Remotes")
 local HarvestEvent = Remotes:WaitForChild("HarvestPacket")
+local StatsUpdateEvent = Remotes:WaitForChild("StatsUpdate")
 
 local HarvestHandler = require(ReplicatedStorage.Shared.HarvestHandler)
-local UserData = require(script.Parent.UserData)
+local UserDataModule = require(script.Parent.UserData)
 local PacketModule = require(ReplicatedStorage.Shared.Packet)
 
 type Packet = PacketModule.Packet
+type UserData = UserDataModule.UserData
 
 -- Initialize player data on join
 Players.PlayerAdded:Connect(function(player: Player): ()
-	UserData.init(player)
+	local userData = UserDataModule.get(player)
+	if userData then
+		StatsUpdateEvent:FireClient(player, userData:getSnapshot())
+	end
 end)
 
 -- Simple validation helper (currently unused but available for future validation)
@@ -44,5 +49,9 @@ HarvestEvent.OnServerEvent:Connect(function(player: Player, packet: Packet): ()
 	-- TODO: Further validate packet?
 
 	-- Apply to server-backed user data
-	UserData.addHarvest(player, packet.Algae, packet.Essence)
+	local userData = UserDataModule.get(player)
+	if userData then
+		userData:applyHarvestPacket(packet.Algae, packet.Essence)
+		StatsUpdateEvent:FireClient(player, userData:getSnapshot())
+	end
 end)

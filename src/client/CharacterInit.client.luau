@@ -16,6 +16,6 @@ if #tools > 0 then
 	local tool = tools[1]
 	if tool:IsA("Tool") then
 		tool.Parent = character
-		tool:Activate()
+		-- Tool is equipped but not activated - player will activate it manually
 	end
 end

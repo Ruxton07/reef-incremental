@@ -11,6 +11,12 @@
         "$className": "Folder",
         "HarvestPacket": {
           "$className": "RemoteEvent"
+        },
+        "StatsUpdate": {
+          "$className": "RemoteEvent"
+        },
+        "ClaimSanctuary": {
+          "$className": "RemoteFunction"
         }
       }
     },
@@ -18,6 +24,9 @@
     "ServerScriptService": {
       "Server": {
         "$path": "src/server"
+      },
+      "ProfileService": {
+        "$path": "src/server/ProfileService.luau"
       }
     },
 

@@ -1,40 +1,32 @@
 -- HarvestHandler module
--- Checks if the player's character is touching any coral parts in the reef folder
+-- Checks if the player's character is touching any coral/algae parts in the reef
 
 local HarvestHandler = {}
 
--- Get the reef folder from Workspace
-local function getReef(): Folder | Model | nil
-	local Workspace = game:GetService("Workspace")
-	local reef = Workspace:FindFirstChild("reef") or Workspace:FindFirstChild("Reef")
-	if not reef then
-		for _, child in ipairs(Workspace:GetChildren()) do
-			if string.lower(child.Name) == "reef" then
-				return child
-			end
-		end
-	end
-	return reef
-end
-
--- Check if any part of the character is touching a coral in the reef
+-- Check if any part of the character is touching a coral/algae in the reef
 function HarvestHandler.isPlayerTouchingCoral(character: Model): (boolean, BasePart?)
 	if not character then
         warn("No character provided, cannot Harvest")
 		return false
 	end
 
-	local reef = getReef()
-	if not reef then
-        warn("No reef found in Workspace, cannot Harvest")
+	local Workspace = game:GetService("Workspace")
+	local reefsFolder = Workspace:FindFirstChild("Reefs")
+	if not reefsFolder then
+        warn("No Reefs folder found in Workspace, cannot Harvest")
 		return false
 	end
 
-	-- Get all reef parts (corals)
+	-- Get all reef parts (corals and algae) from all reefs
 	local reefParts = {}
-	for _, descendant in ipairs(reef:GetDescendants()) do
-		if descendant:IsA("BasePart") then
-			table.insert(reefParts, descendant)
+	for _, reef in ipairs(reefsFolder:GetChildren()) do
+		if reef:IsA("Folder") or reef:IsA("Model") then
+			-- Get all BaseParts from the reef (excluding ReefHitbox)
+			for _, descendant in ipairs(reef:GetDescendants()) do
+				if descendant:IsA("BasePart") and descendant.Name ~= "ReefHitbox" then
+					table.insert(reefParts, descendant)
+				end
+			end
 		end
 	end
 

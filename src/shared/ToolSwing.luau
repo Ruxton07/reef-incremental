@@ -26,17 +26,14 @@ function ToolSwing.init(tool: Tool): ()
 
 	-- Track if currently swinging to prevent overlap
 	local isSwinging = false
+	local holding = false
 
-	-- Connect to the Activated event
-	tool.Activated:Connect(function()
+	local function swingOnce()
 		if isSwinging then
 			return
 		end
-
 		isSwinging = true
 		print("swing start")
-
-		-- Check if player is touching a coral
 
 		local player = Players.LocalPlayer
 		if player and player.Character then
@@ -50,23 +47,21 @@ function ToolSwing.init(tool: Tool): ()
 			end
 		end
 
-		-- Convert angle to radians and create the swung grip
 		local swungGrip = originalGrip * CFrame.Angles(math.rad(SWING_ANGLE), 0, 0)
-		-- Tween to swung position
+		-- Use Quart easing with Out direction for faster acceleration at start of swing
 		local tweenInfo = TweenInfo.new(
 			SWING_SPEED / 2,
-			Enum.EasingStyle.Quad,
+			Enum.EasingStyle.Quart,
 			Enum.EasingDirection.Out
 		)
 		local tween1 = TweenService:Create(tool, tweenInfo, { Grip = swungGrip })
 		tween1:Play()
 		tween1.Completed:Connect(function()
-            print("swing complete")
-			-- Tween back to original position
+			-- Use Quart easing with Out direction for faster acceleration when coming back
 			local tweenInfo2 = TweenInfo.new(
 				SWING_SPEED / 2,
-				Enum.EasingStyle.Quad,
-				Enum.EasingDirection.In
+				Enum.EasingStyle.Quart,
+				Enum.EasingDirection.Out
 			)
 			local tween2 = TweenService:Create(tool, tweenInfo2, { Grip = originalGrip })
 			tween2:Play()
@@ -74,6 +69,24 @@ function ToolSwing.init(tool: Tool): ()
 				isSwinging = false
 			end)
 		end)
+	end
+
+	local function startHoldLoop()
+		task.spawn(function()
+			while holding do
+				swingOnce()
+				task.wait(SWING_SPEED)
+			end
+		end)
+	end
+
+	tool.Activated:Connect(function()
+		holding = true
+		startHoldLoop()
+	end)
+
+	tool.Deactivated:Connect(function()
+		holding = false
 	end)
 end
 
