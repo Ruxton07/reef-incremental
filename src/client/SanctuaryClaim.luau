@@ -21,20 +21,23 @@ local inputConnection: RBXScriptConnection? = nil
 function SanctuaryClaim.isPlayerOnAnyBase(): (boolean, string?)
 	local character = player.Character
 	if not character then
-		warn("Character not found for player when trying to claim sanctuary")
+		warn("[Claim] Character not found for player when trying to claim sanctuary")
 		return false, nil
 	end
 	
 	-- Check all sanctuaries dynamically
 	local sanctuaryNames = SanctuaryHandler.getAllSanctuaryNames()
-	print(sanctuaryNames)
+	if #sanctuaryNames == 0 then
+		warn("[Claim] No sanctuaries found")
+		return false, nil
+	end
+	
 	for _, sanctuaryName in ipairs(sanctuaryNames) do
-		local base = SanctuaryHandler.getSanctuaryBase(sanctuaryName)
-		if base then
-			local isOnBase = SanctuaryHandler.isPlayerOnBase(character, base)
+		-- Check if player's HumanoidRootPart is within the sanctuary hitbox
+		local isOnBase = SanctuaryHandler.isPlayerOnBase(character, sanctuaryName)
+		
 			if isOnBase then
 				return true, sanctuaryName
-			end
 		end
 	end
 	
@@ -71,15 +74,33 @@ function SanctuaryClaim.init(): ()
 		
 		-- Check if E key was pressed
 		if input.KeyCode == Enum.KeyCode.E then
+			-- Priority 1: Check if conversion is active - stop it
+			if FishManager.isConverting() then
+				FishManager.stopConversion()
+				return
+			end
+			
+			-- Priority 2: Check if player is on their claimed sanctuary - try conversion
+			if FishManager.isPlayerOnClaimedSanctuary() then
+				FishManager.startConversion()
+				return
+			end
+			
+			-- Priority 3: Check if player is on an unclaimed sanctuary (for claiming)
+			-- Only try claiming if player doesn't have a claimed sanctuary
+			if not FishManager.hasClaimedSanctuary() then
 			local isOnBase, sanctuaryName = SanctuaryClaim.isPlayerOnAnyBase()
 			if isOnBase and sanctuaryName then
-				local success, err = SanctuaryClaim.claimSanctuary(sanctuaryName)
+					local success, err = SanctuaryClaim.claimSanctuary(sanctuaryName)
 				if success then
-					print("Successfully claimed sanctuary: " .. sanctuaryName)
-					FishManager.spawnAllFish(sanctuaryName)
-					SanctuaryClaim.shutdown()
+						FishManager.spawnAllFish(sanctuaryName)
+						-- Don't shutdown - we need to keep the E key listener active for conversion
 				else
-					warn("Failed to claim sanctuary: " .. sanctuaryName .. ". Error: " .. tostring(err))
+						-- Only warn for unexpected errors (not "already claimed" which is expected)
+						if err ~= "Sanctuary already claimed" then
+							warn("[E Key] Failed to claim sanctuary: " .. sanctuaryName .. ". Error: " .. tostring(err))
+						end
+					end
 				end
 			end
 		end

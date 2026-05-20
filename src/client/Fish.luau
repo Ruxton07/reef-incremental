@@ -1,10 +1,14 @@
 -- Fish module
 -- Creates Fish objects using metatables for object-oriented programming
 
-export type FishState = "idle" | "migrating" | "harvesting" | "cooldown"
+local Bubble = require(script.Parent.Bubble)
+
+export type Bubble = Bubble.Bubble
+export type FishState = "idle" | "migrating" | "harvesting" | "cooldown" | "collecting" | "returning" | "converting"
 
 export type Fish = {
 	model: Model,
+	fishType: string,
 	targetPosition: Vector3?,
 	relativeRadius: number?,
 	relativeTheta: number?,
@@ -25,7 +29,7 @@ export type Fish = {
 	basePosition: Vector3?, -- Stable base position for bobbing (set when fish reaches destination)
 	
 	-- State fields:
-	-- state: Current state of the fish (idle, migrating, harvesting, cooldown)
+	-- state: Current state of the fish (idle, migrating, harvesting, cooldown, collecting, returning, converting)
 	-- stateStartTime: Timestamp when current state started
 	-- stateEndTime: Timestamp when current state should end
 	-- targetAlgae: The algae part the fish is migrating to/harvesting from
@@ -36,6 +40,12 @@ export type Fish = {
 	targetAlgae: BasePart?,
 	approachDirection: Vector3?,
 	
+	-- Algae conversion fields:
+	-- storedAlgae: Amount of algae stored by the fish (for conversion to essence)
+	-- bubble: The bubble associated with this fish
+	storedAlgae: number,
+	bubble: Bubble?,
+	
 	-- Methods
 	update: (self: Fish, deltaTime: number, currentTime: number, humanoidRootPart: BasePart, isPlayerMoving: boolean, wasPlayerMoving: boolean, getRandomCylinderPositionRelativeToPlayer: () -> (Vector3?, number?, number?, number?), getPositionFromCylindrical: (Vector3, number, number, number) -> Vector3, getAlgaeHeight: (BasePart) -> number, FISH_SPEED: number, ROTATION_TWEEN_DURATION: number, STILL_SPOT_UPDATE_INTERVAL: number) -> (),
 	setState: (self: Fish, newState: FishState, currentTime: number, duration: number?) -> (),
@@ -43,7 +53,7 @@ export type Fish = {
 }
 
 type FishClass = {
-	new: (model: Model, initialPosition: Vector3?, initialRadius: number?, initialTheta: number?, initialYOffset: number?, currentTime: number) -> Fish,
+	new: (model: Model, fishType: string, initialPosition: Vector3?, initialRadius: number?, initialTheta: number?, initialYOffset: number?, currentTime: number, bubble: Bubble?) -> Fish,
 }
 
 local Fish = {} :: FishClass
@@ -54,7 +64,7 @@ local BOB_AMPLITUDE: number = 1  -- How much to bob up and down (in studs)
 local BOB_SPEED: number = 0.5 -- Speed of bobbing (radians per second) - slower for smoother motion
 
 -- Create a new Fish instance
-function Fish.new(model: Model, initialPosition: Vector3?, initialRadius: number?, initialTheta: number?, initialYOffset: number?, currentTime: number): Fish
+function Fish.new(model: Model, fishType: string, initialPosition: Vector3?, initialRadius: number?, initialTheta: number?, initialYOffset: number?, currentTime: number, bubble: Bubble?): Fish
 	-- Calculate random offset for first update
     -- 5 - 2 + 4*math.random() = 3 + 4*math.random() gives 3 to 7
 	local randomOffset = 4 * math.random() -- 0 to 4
@@ -62,6 +72,7 @@ function Fish.new(model: Model, initialPosition: Vector3?, initialRadius: number
 	
 	local self = setmetatable({
 		model = model,
+		fishType = fishType,
 		targetPosition = initialPosition,
 		relativeRadius = initialRadius,
 		relativeTheta = initialTheta,
@@ -76,6 +87,8 @@ function Fish.new(model: Model, initialPosition: Vector3?, initialRadius: number
 		stateEndTime = nil,
 		targetAlgae = nil,
 		approachDirection = nil,
+		storedAlgae = 0,
+		bubble = bubble,
 	}, Fish)
 	
 	return (self :: any) :: Fish
@@ -124,19 +137,21 @@ function Fish:update(deltaTime: number, currentTime: number, humanoidRootPart: B
 			
 			-- Calculate horizontal offset based on approach direction
 			-- For 45-degree angle: horizontal offset equals vertical offset (tan(45) = 1)
+			-- But we'll use a smaller multiplier to reduce the offset
+			local OFFSET_MULTIPLIER = 0.5 -- Reduce offset to half the height
 			local horizontalOffset: Vector3
 			if self.approachDirection then
-				-- Normalize the horizontal direction and scale to match algae height
+				-- Normalize the horizontal direction and scale to match algae height (reduced)
 				local horizontalDir = Vector3.new(self.approachDirection.X, 0, self.approachDirection.Z)
 				if horizontalDir.Magnitude > 0 then
-					horizontalOffset = horizontalDir.Unit * algaeHeight -- Horizontal offset equals current height for 45-degree angle
+					horizontalOffset = horizontalDir.Unit * (algaeHeight * OFFSET_MULTIPLIER) -- Reduced horizontal offset
 				else
 					-- Fallback: use a default direction if approach direction is invalid
-					horizontalOffset = Vector3.new(algaeHeight, 0, 0)
+					horizontalOffset = Vector3.new(algaeHeight * OFFSET_MULTIPLIER, 0, 0)
 				end
 			else
 				-- Fallback: use a default direction if approach direction wasn't set
-				horizontalOffset = Vector3.new(algaeHeight, 0, 0)
+				horizontalOffset = Vector3.new(algaeHeight * OFFSET_MULTIPLIER, 0, 0)
 			end
 			
 			-- Position fish at algae height above algae center, offset horizontally
@@ -178,6 +193,103 @@ function Fish:update(deltaTime: number, currentTime: number, humanoidRootPart: B
 			end
 		end
 		return -- Skip normal movement logic when harvesting
+	elseif self.state == "collecting" then
+		-- Fish is flying to player's HumanoidRootPart to collect algae
+		local targetPos = humanoidRootPart.Position
+		
+		local currentCFrame = self.model:GetPivot()
+		local currentPosition = currentCFrame.Position
+		local direction = (targetPos - currentPosition)
+		local distance = direction.Magnitude
+		
+		if distance > 0.5 then
+			-- Move towards player
+			local moveDistance = math.min(FISH_SPEED * deltaTime, distance)
+			local newPosition = currentPosition + direction.Unit * moveDistance
+			
+			-- Face towards target
+			local lookDirection = direction.Unit
+			local targetCFrame = CFrame.lookAt(newPosition, newPosition + lookDirection) * CFrame.Angles(0, math.rad(90), 0)
+			self.model:PivotTo(targetCFrame)
+		end
+		-- Note: Transition to returning is handled by FishManager when distance <= 0.5
+		return -- Skip normal movement logic when collecting
+	elseif self.state == "returning" then
+		-- Fish is swimming back to its bubble
+		if self.bubble then
+			local bubbleModel = self.bubble.model
+			local bubblePosition: Vector3
+			if bubbleModel:IsA("BasePart") then
+				bubblePosition = bubbleModel.Position
+			elseif bubbleModel:IsA("Model") then
+				bubblePosition = bubbleModel:GetPivot().Position
+			else
+				-- Invalid bubble, go back to idle
+				self:setState("idle", currentTime, nil)
+				return
+			end
+			
+			local currentCFrame = self.model:GetPivot()
+			local currentPosition = currentCFrame.Position
+			local direction = (bubblePosition - currentPosition)
+			local distance = direction.Magnitude
+			
+			if distance > 0.5 then
+				-- Move towards bubble
+				local moveDistance = math.min(FISH_SPEED * deltaTime, distance)
+				local newPosition = currentPosition + direction.Unit * moveDistance
+				
+				-- Face towards target
+				local lookDirection = direction.Unit
+				local targetCFrame = CFrame.lookAt(newPosition, newPosition + lookDirection) * CFrame.Angles(0, math.rad(90), 0)
+				self.model:PivotTo(targetCFrame)
+			end
+			-- Note: Transition to converting is handled by FishManager when distance <= 0.5
+		else
+			-- No bubble, go back to idle
+			self:setState("idle", currentTime, nil)
+		end
+		return -- Skip normal movement logic when returning
+	elseif self.state == "converting" then
+		-- Fish is at bubble, spinning around Y axis for 3 seconds
+		if self.bubble then
+			local bubbleModel = self.bubble.model
+			local bubblePosition: Vector3
+			if bubbleModel:IsA("BasePart") then
+				bubblePosition = bubbleModel.Position
+			elseif bubbleModel:IsA("Model") then
+				bubblePosition = bubbleModel:GetPivot().Position
+			else
+				-- Invalid bubble, go back to idle
+				self:setState("idle", currentTime, nil)
+				return
+			end
+			
+			-- Rotate around Y axis (spin in XZ plane)
+			-- Calculate rotation based on elapsed time since state started
+			if self.stateStartTime then
+				local elapsed = currentTime - self.stateStartTime
+				local spinSpeed = 2 * math.pi -- One full rotation per second
+				local yRotation = elapsed * spinSpeed
+				
+				-- Create rotation around Y axis
+				local spinRotation = CFrame.Angles(0, yRotation, 0)
+				
+				-- Combine with original rotation (preserve the 90-degree correction)
+				local baseRotation = CFrame.Angles(0, math.rad(90), 0)
+				local finalRotation = spinRotation * baseRotation
+				
+				-- Apply position and rotation
+				self.model:PivotTo(CFrame.new(bubblePosition) * finalRotation)
+			else
+				-- Fallback: just position at bubble
+				self.model:PivotTo(CFrame.new(bubblePosition) * CFrame.Angles(0, math.rad(90), 0))
+			end
+		else
+			-- No bubble, go back to idle
+			self:setState("idle", currentTime, nil)
+		end
+		return -- Skip normal movement logic when converting
 	end
 	
 	-- Get or update target position (for idle state)

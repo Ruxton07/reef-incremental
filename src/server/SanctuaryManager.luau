@@ -41,7 +41,7 @@ function Sanctuary.new(sanctuaryName: string): Sanctuary?
 		return nil
 	end
 	
-	local base = sanctuaryModel:WaitForChild("base", 10)
+	local base = sanctuaryModel:WaitForChild("Base", 10)
 	if not base or not base:IsA("BasePart") then
 		warn("Base part not found in sanctuary: " .. sanctuaryName)
 		return nil

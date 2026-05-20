@@ -33,21 +33,18 @@ ClaimSanctuaryFunction.OnServerInvoke = function(player: Player, sanctuaryName: 
 		return false, "Sanctuary already claimed"
 	end
 	
-	-- Validate player is actually on the base
-	local base = SanctuaryHandler.getSanctuaryBase(sanctuaryName)
-	if not base then
-		return false, "Sanctuary base not found"
-	end
-	
-	if not SanctuaryHandler.isPlayerOnBase(character, base) then
+	-- Validate player is actually on the base (check if HumanoidRootPart is in hitbox)
+	if not SanctuaryHandler.isPlayerOnBase(character, sanctuaryName) then
 		return false, "Player not on sanctuary base"
 	end
 	
 	-- Claim the sanctuary
-	local success = sanctuary:claim(player)
+	local claimResult = sanctuary:claim(player)
+	-- claim() returns {boolean, string?}, so we need to unpack it
+	local success, errMsg = claimResult[1], claimResult[2]
 	if success then
 		return true, nil
 	else
-		return false, "Failed to claim sanctuary"
+		return false, errMsg or "Failed to claim sanctuary"
 	end
 end

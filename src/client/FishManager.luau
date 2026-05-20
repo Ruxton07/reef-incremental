@@ -6,18 +6,45 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
-local TweenService = game:GetService("TweenService")
 
 local Fish = require(script.Parent.Fish)
+local TokenManager = require(script.Parent.TokenManager)
 local Packet = require(ReplicatedStorage.Shared.Packet)
+local Sanctuary = require(script.Parent.Sanctuary)
+local Bubble = require(script.Parent.Bubble)
+local SanctuaryHandler = require(ReplicatedStorage.Shared.SanctuaryHandler)
+local AlgaeUtils = require(ReplicatedStorage.Shared.AlgaeUtils)
+local Dictionary = require(ReplicatedStorage.Shared.Dictionary)
 
 local FishManager = {}
 
 -- Track all spawned fish as Fish objects
 local spawnedFish: { Fish.Fish } = {}
 
--- Debug tracking
-local lastDebugTime: number? = nil
+-- Track the player's sanctuary
+local playerSanctuary: Sanctuary.Sanctuary? = nil
+
+-- Track player's current algae count and bag capacity (updated from StatsUpdate events)
+local playerAlgae: number = 0
+local playerBagCapacity: number = 50 -- Default to 50
+
+-- Track player's BubbleSlots (updated from StatsUpdate events)
+type BubbleSlotData = {
+	Fish: string,
+	Level: number,
+}
+local playerBubbleSlots: { [number]: BubbleSlotData } = {}
+
+-- Set up StatsUpdate listener to track player algae, bag capacity, and BubbleSlots
+local remotes = ReplicatedStorage:WaitForChild("Remotes")
+local statsUpdateEvent = remotes:WaitForChild("StatsUpdate")
+statsUpdateEvent.OnClientEvent:Connect(function(payload: { Algae: number, Essence: number, BagCapacity: number?, BubbleSlots: { [number]: BubbleSlotData }? })
+	if payload then
+		playerAlgae = payload.Algae or 0
+		playerBagCapacity = payload.BagCapacity or 50
+		playerBubbleSlots = payload.BubbleSlots or {}
+	end
+end)
 
 -- Follow system state
 local followConnection: RBXScriptConnection? = nil
@@ -25,23 +52,6 @@ local player: Player = Players.LocalPlayer
 local lastPlayerPosition: Vector3? = nil
 local isPlayerMoving: boolean = false
 local movementCheckTime: number = 0
-local MOVEMENT_CHECK_INTERVAL: number = 0.1 -- Check movement every 0.1 seconds
-local STILL_SPOT_UPDATE_INTERVAL: number = 5 -- Update spot every 5 seconds when still
-
--- Fish follow parameters
-local FOLLOW_RADIUS_MIN: number = 2 -- Minimum radius in studs
-local FOLLOW_RADIUS_MAX: number = 8 -- Maximum radius in studs
-local FOLLOW_Z_MIN: number = -1
-local FOLLOW_Z_MAX: number = 1
-local FISH_SPEED: number = 15 -- Studs per second for fish movement
-local ROTATION_TWEEN_DURATION: number = 0.25 -- Duration for rotation tween in seconds
-
--- Fish harvesting parameters
-local HARVESTING_DURATION: number = 4 -- Seconds fish spends harvesting
-local COOLDOWN_DURATION: number = 3 -- Seconds fish spends on cooldown after harvesting
-local ALGAE_COLLECTION_RADIUS: number = 25 -- Radius in studs to search for algae
-local ALGAE_INITIAL_HEIGHT: number = 2 -- Initial height of algae in studs
-local ALGAE_HEIGHT_DECREASE: number = 0.33 -- Height decrease per harvest in studs
 
 -- Check if player is in a reef (using ReefHitbox)
 local function isPlayerInReef(): boolean
@@ -128,7 +138,7 @@ local function findNearbyAlgae(fishPosition: Vector3): BasePart?
 						local algaePosition = child.Position
 						local distance = (fishPosition - algaePosition).Magnitude
 						
-						if distance <= ALGAE_COLLECTION_RADIUS and distance < closestDistance then
+						if distance <= Dictionary.Algae.CollectionRadius and distance < closestDistance then
 							closestAlgae = child
 							closestDistance = distance
 						end
@@ -138,124 +148,15 @@ local function findNearbyAlgae(fishPosition: Vector3): BasePart?
 		end
 	end
 	
-	-- Debug: Print algae search results
-	if algaeCount == 0 then
-		warn("No algae parts found in reefs (searched for pattern: <color>Algae<number>)")
-	elseif not closestAlgae then
-		warn("Found", algaeCount, "algae parts, but none within", ALGAE_COLLECTION_RADIUS, "studs of fish")
-	end
 	
 	return closestAlgae
 end
 
--- Parse algae tier from algae name (e.g., "GreenAlgae2" -> 2)
-local function parseAlgaeTier(algaeName: string): number
-	local tier = string.match(algaeName, "Algae(%d+)$")
-	if tier then
-		return tonumber(tier) or 1
-	end
-	return 1 -- Default to tier 1 if parsing fails
-end
-
--- Get or initialize algae height (stored as NumberValue on the algae part)
-local function getAlgaeHeight(algaePart: BasePart): number
-	local heightValue = algaePart:FindFirstChild("AlgaeHeight")
-	if not heightValue or not heightValue:IsA("NumberValue") then
-		-- Create height value if it doesn't exist
-		heightValue = Instance.new("NumberValue")
-		heightValue.Name = "AlgaeHeight"
-		heightValue.Value = ALGAE_INITIAL_HEIGHT
-		heightValue.Parent = algaePart
-	end
-	return heightValue.Value
-end
-
--- Decrease algae height after harvest
-local function decreaseAlgaeHeight(algaePart: BasePart): ()
-	local heightValue = algaePart:FindFirstChild("AlgaeHeight")
-	if heightValue and heightValue:IsA("NumberValue") then
-		local newHeight = math.max(0, heightValue.Value - ALGAE_HEIGHT_DECREASE)
-		heightValue.Value = newHeight
-		
-		-- Update the algae part's size to reflect the new height
-		local currentSize = algaePart.Size
-		algaePart.Size = Vector3.new(currentSize.X, newHeight, currentSize.Z)
-	end
-end
-
--- Create and animate an algae text billboard
-local function showAlgaeText(algaePart: BasePart, amount: number): ()
-	-- Get the template from ReplicatedStorage
-	local vfxFolder = ReplicatedStorage:FindFirstChild("VFX")
-	if not vfxFolder then
-		warn("VFX folder not found in ReplicatedStorage")
-		return
-	end
-	
-	local template = vfxFolder:FindFirstChild("AlgaeText")
-	if not template or not template:IsA("BillboardGui") then
-		warn("AlgaeText template not found in ReplicatedStorage.VFX")
-		return
-	end
-	
-	-- Clone the template
-	local algaeBillboard = template:Clone()
-	
-	-- Set the text to show the amount
-	local textLabel = algaeBillboard:FindFirstChild("TextLabel")
-	if textLabel and textLabel:IsA("TextLabel") then
-		textLabel.Text = "+" .. tostring(amount)
-	end
-	
-	-- Parent the billboard to the algae part
-	algaeBillboard.Adornee = algaePart
-	algaeBillboard.StudsOffset = Vector3.new(0, 2.5, 0) -- 2.5 studs above
-	algaeBillboard.Parent = algaePart
-	
-	-- Start with small size for pop effect
-	local originalSize = algaeBillboard.Size
-	algaeBillboard.Size = UDim2.new(0, 0, 0, 0)
-	
-	-- Create tween for size (pop into existence) - slower animation
-	local sizeTween = TweenService:Create(
-		algaeBillboard,
-		TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-		{ Size = originalSize }
-	)
-	
-	-- Create tween for text transparency (fade out after a delay)
-	if textLabel then
-		-- Start size tween immediately (pop effect)
-		sizeTween:Play()
-		
-		-- Wait 2 seconds before fading out (non-blocking)
-		task.spawn(function()
-			task.wait(2)
-			local textTween = TweenService:Create(
-				textLabel,
-				TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-				{ TextTransparency = 1, TextStrokeTransparency = 1 }
-			)
-			
-			-- Start fade out
-			textTween:Play()
-			
-			-- Clean up after fade out completes
-			textTween.Completed:Connect(function()
-				algaeBillboard:Destroy()
-			end)
-		end)
-	else
-		-- If no text label, just do size tween and clean up
-		sizeTween:Play()
-		sizeTween.Completed:Connect(function()
-			task.spawn(function()
-				task.wait(2)
-				algaeBillboard:Destroy()
-			end)
-		end)
-	end
-end
+-- Use shared AlgaeUtils functions
+local parseAlgaeTier = AlgaeUtils.parseAlgaeTier
+local getAlgaeHeight = AlgaeUtils.getAlgaeHeight
+local decreaseAlgaeHeight = AlgaeUtils.decreaseAlgaeHeight
+local showAlgaeText = AlgaeUtils.showAlgaeText
 
 -- Convert cylindrical coordinates (relative to player) to world position
 local function getPositionFromCylindrical(playerPosition: Vector3, radius: number, theta: number, yOffset: number): Vector3
@@ -279,15 +180,28 @@ local function getRandomCylinderPositionRelativeToPlayer(): (Vector3?, number?, 
 	end
 	
 	local angle = math.random() * math.pi * 2
-	local distance = math.random() * (FOLLOW_RADIUS_MAX - FOLLOW_RADIUS_MIN) + FOLLOW_RADIUS_MIN
-	local yOffset = math.random() * (FOLLOW_Z_MAX - FOLLOW_Z_MIN) + FOLLOW_Z_MIN
+	local distance = math.random() * (Dictionary.FishFollow.RadiusMax - Dictionary.FishFollow.RadiusMin) + Dictionary.FishFollow.RadiusMin
+	local yOffset = math.random() * (Dictionary.FishFollow.ZMax - Dictionary.FishFollow.ZMin) + Dictionary.FishFollow.ZMin
 	
 	local position = getPositionFromCylindrical(humanoidRootPart.Position, distance, angle, yOffset)
 	return position, distance, angle, yOffset
 end
 
+local function getFishData(fishType: string)
+	local fishData = Dictionary.Fish[fishType]
+	if fishData then
+		return fishData
+	end
+
+	warn("[FishManager] Missing fish data for fish type:", fishType, "- falling back to BrickFish")
+	return Dictionary.Fish.BrickFish
+end
+
 -- Move fish to follow the player
 local function updateFishFollow(deltaTime: number): ()
+	local currentTime = tick()
+	playerAlgae = TokenManager.update(currentTime, playerAlgae, playerBagCapacity)
+
 	local character = player.Character
 	if not character then
 		return
@@ -299,9 +213,8 @@ local function updateFishFollow(deltaTime: number): ()
 	end
 	
 	-- Check if player is moving
-	local currentTime = tick()
 	local wasPlayerMoving = isPlayerMoving -- Store previous state before updating
-	if currentTime - movementCheckTime >= MOVEMENT_CHECK_INTERVAL then
+	if currentTime - movementCheckTime >= Dictionary.FishFollow.MovementCheckInterval then
 		if lastPlayerPosition then
 			local distance = (humanoidRootPart.Position - lastPlayerPosition).Magnitude
 			isPlayerMoving = distance > 0.1 -- Threshold for considering player "moving"
@@ -313,10 +226,26 @@ local function updateFishFollow(deltaTime: number): ()
 	-- Check if player is in a reef
 	local playerInReef = isPlayerInReef()
 	
-	-- Debug: Print reef status occasionally (every 2 seconds)
-	if not (lastDebugTime and currentTime - lastDebugTime < 2) then
-		lastDebugTime = currentTime
-		print("Player in reef:", playerInReef, "| Fish count:", #spawnedFish)
+	-- Check if player is on their claimed sanctuary (for auto-stop conversion)
+	local isOnClaimedSanctuary = false
+	if playerSanctuary then
+		if character then
+			isOnClaimedSanctuary = SanctuaryHandler.isPlayerOnBase(character, playerSanctuary.sanctuaryName)
+		end
+	end
+	
+	-- Auto-stop conversion if player walks off their claimed sanctuary
+	if not isOnClaimedSanctuary then
+		local anyConverting = false
+		for _, fish in ipairs(spawnedFish) do
+			if fish.state == "collecting" or fish.state == "returning" or fish.state == "converting" then
+				anyConverting = true
+				break
+			end
+		end
+		if anyConverting then
+			FishManager.stopConversion()
+		end
 	end
 	
 	-- Update fish positions and states
@@ -344,39 +273,144 @@ local function updateFishFollow(deltaTime: number): ()
 						local approachDir = (fishPosition - algaePosition)
 						-- Store only the horizontal component (X and Z, Y = 0)
 						fish.approachDirection = Vector3.new(approachDir.X, 0, approachDir.Z)
-						fish:setState("harvesting", currentTime, HARVESTING_DURATION)
+						fish:setState("harvesting", currentTime, getFishData(fish.fishType).HarvestingDuration)
 					end
 				else
 					-- Algae was removed, go back to idle
 					fish.targetAlgae = nil
 					fish:setState("idle", currentTime, nil)
 				end
+			elseif fish.state == "collecting" then
+				-- Check if fish has reached the player
+				if humanoidRootPart then
+					local fishPosition = fish.model:GetPivot().Position
+					local playerPosition = humanoidRootPart.Position
+					local distance = (fishPosition - playerPosition).Magnitude
+					
+					if distance <= 0.5 then
+						-- Check if player still has algae available
+						if playerAlgae > 0 then
+							-- Reached player, collect algae (remove from player, store in fish)
+							-- Collect up to RawConvertAmount (or less if player has less)
+							local rawConvertAmount = getFishData(fish.fishType).RawConvertAmount
+							local collectAmount = math.min(rawConvertAmount, playerAlgae)
+							fish.storedAlgae = collectAmount
+							-- Send packet to remove algae from player
+							local harvestEvent = remotes:WaitForChild("HarvestPacket")
+							local packet = Packet.new(-collectAmount, 0) -- Negative algae (remove), no essence yet
+							harvestEvent:FireServer(packet)
+							fish:setState("returning", currentTime, nil)
+						else
+							-- No algae left, go back to idle
+							fish:setState("idle", currentTime, nil)
+						end
+					end
+				else
+					warn("[Conversion] Fish in collecting state but humanoidRootPart is nil")
+				end
+			elseif fish.state == "returning" then
+				-- Check if fish has reached its bubble
+				if fish.bubble then
+					local fishPosition = fish.model:GetPivot().Position
+					local bubbleModel = fish.bubble.model
+					local bubblePosition: Vector3
+					if bubbleModel:IsA("BasePart") then
+						bubblePosition = bubbleModel.Position
+					elseif bubbleModel:IsA("Model") then
+						bubblePosition = bubbleModel:GetPivot().Position
+					else
+						-- Invalid bubble, go back to idle
+						fish:setState("idle", currentTime, nil)
+						return
+					end
+					
+					local distance = (fishPosition - bubblePosition).Magnitude
+					if distance <= 0.5 then
+						-- Reached bubble, start converting
+						fish:setState("converting", currentTime, getFishData(fish.fishType).ConversionDuration)
+					end
+				else
+					-- No bubble, go back to idle
+					fish:setState("idle", currentTime, nil)
+				end
 			elseif fish.stateEndTime and currentTime >= fish.stateEndTime then
 				-- State duration has expired, check reef status and transition accordingly
-				if fish.state == "harvesting" then
+				if fish.state == "converting" then
+					-- Converting finished: send essence packet
+					-- Note: Algae was already removed from player when fish collected it
+					if fish.storedAlgae > 0 then
+						local harvestEvent = remotes:WaitForChild("HarvestPacket")
+						-- Convert stored algae to essence (1:1 ratio for now, multipliers will be added later)
+						local essenceAmount = fish.storedAlgae -- For now, 1 algae = 1 essence (multipliers will be added later)
+						local packet = Packet.new(0, essenceAmount) -- No algae change (already removed), positive essence (add)
+						harvestEvent:FireServer(packet)
+						fish.storedAlgae = 0
+					end
+					
+					-- Check if player still has algae - if so, start collecting again
+					-- Note: We can't check isPlayerOnClaimedSanctuary here since it's defined later
+					-- Just check algae for now - if player left sanctuary, they'll be idle anyway
+					if playerAlgae > 0 then
+						fish:setState("collecting", currentTime, nil)
+					else
+						fish:setState("idle", currentTime, nil)
+					end
+				elseif fish.state == "harvesting" then
 					-- Harvesting finished: send harvest packet and go to cooldown
 					if fish.targetAlgae and fish.targetAlgae.Parent then
-						-- Parse tier from algae name and send harvest packet
+						local fishData = getFishData(fish.fishType)
+						-- Parse tier from algae name and calculate amount with multiplier
 						local algaeTier = parseAlgaeTier(fish.targetAlgae.Name)
-						local remotes = ReplicatedStorage:WaitForChild("Remotes")
-						local harvestEvent = remotes:WaitForChild("HarvestPacket")
-						local packet = Packet.new(algaeTier, 0) -- algaeTier algae, 0 essence for now
-						harvestEvent:FireServer(packet)
+						local algaeHeight = getAlgaeHeight(fish.targetAlgae)
+						print("[Harvest] ========== Fish Harvesting ==========")
+						print("[Harvest] Algae name:", fish.targetAlgae.Name)
+						print("[Harvest] Parsed tier:", algaeTier)
 						
-						-- Decrease algae height
-						decreaseAlgaeHeight(fish.targetAlgae)
+						-- Calculate tier multiplier: ((tier+1)/2)x
+						-- Tier 1 = 1x, Tier 2 = 1.5x, Tier 3 = 2x, Tier 4 = 2.5x, Tier 5 = 3x
+						local tierMultiplier = (algaeTier + 1) / 2
+						print("[Harvest] Tier multiplier (before floor):", tierMultiplier, "((tier+1)/2)")
 						
-						-- Show algae text billboard
-						showAlgaeText(fish.targetAlgae, algaeTier)
+						-- Apply the current fish type's harvest multiplier
+						local fishHarvestAmount = fishData.HarvestAmount
+						print("[Harvest] Fish HarvestAmount:", fishHarvestAmount)
+						-- Multiply tier multiplier by fish multiplier, then floor
+						local algaeAmount = math.floor(tierMultiplier * fishHarvestAmount)
+						print("[Harvest] Calculated amount:", algaeAmount, "(tierMultiplier:", tierMultiplier, "* fish HarvestAmount:", fishHarvestAmount, "then floored)")
+						
+						-- Check if player has space in bag before harvesting
+						if playerAlgae + algaeAmount <= playerBagCapacity then
+							print("[Harvest] Player has bag space, collecting:", algaeAmount, "algae")
+							local harvestEvent = remotes:WaitForChild("HarvestPacket")
+							local packet = Packet.new(algaeAmount, 0) -- Calculated algae amount, 0 essence for now
+							harvestEvent:FireServer(packet)
+							
+							-- Decrease algae height
+							decreaseAlgaeHeight(fish.targetAlgae)
+							
+							-- Show algae text billboard
+							showAlgaeText(fish.targetAlgae, algaeAmount)
+							
+							-- Spawn this fish's ability token, if it rolled one.
+							TokenManager.trySpawnFishAbilityToken(
+								fish.fishType,
+								fish.targetAlgae.Position + Vector3.new(0, algaeHeight, 0),
+								currentTime
+							)
+							print("[Harvest] =====================================")
+						else
+							print("[Harvest] Bag is full, cannot harvest")
+						end
+						-- If bag is full, don't harvest (but still go to cooldown)
 					end
 					
 					-- Clear target algae and go to cooldown
 					fish.targetAlgae = nil
-					fish:setState("cooldown", currentTime, COOLDOWN_DURATION)
+					fish:setState("cooldown", currentTime, getFishData(fish.fishType).CooldownDuration)
 				elseif fish.state == "cooldown" then
-					-- Cooldown finished: check if player still in reef
-					if playerInReef then
-						-- Player still in reef, find new algae and start migrating
+					-- Cooldown finished: check if player still in reef and has bag space
+					if playerInReef and playerAlgae < playerBagCapacity then
+						-- Player still in reef and has bag space, find new algae and start migrating
 						local fishPosition = fish.model:GetPivot().Position
 						local nearbyAlgae = findNearbyAlgae(fishPosition)
 						if nearbyAlgae then
@@ -391,21 +425,17 @@ local function updateFishFollow(deltaTime: number): ()
 						fish:setState("idle", currentTime, nil)
 					end
 				end
-			elseif playerInReef and fish.state == "idle" then
-				-- Player entered reef and fish is idle, find algae and start migrating
-				local fishPosition = fish.model:GetPivot().Position
-				local nearbyAlgae = findNearbyAlgae(fishPosition)
-				if nearbyAlgae then
-					fish.targetAlgae = nearbyAlgae
-					fish:setState("migrating", currentTime, nil)
-					print("Fish found algae:", nearbyAlgae.Name, "at distance:", (fishPosition - nearbyAlgae:GetPivot().Position).Magnitude)
-				else
-					-- Debug: Print why no algae was found
-					print("Fish in idle state, player in reef, but no algae found. Fish position:", fishPosition)
-				end
+			elseif playerInReef and fish.state == "idle" and playerAlgae < playerBagCapacity then
+					-- Player entered reef, fish is idle, and has bag space - find algae and start migrating
+					local fishPosition = fish.model:GetPivot().Position
+					local nearbyAlgae = findNearbyAlgae(fishPosition)
+					if nearbyAlgae then
+						fish.targetAlgae = nearbyAlgae
+						fish:setState("migrating", currentTime, nil)
+					end
 			end
 			
-			-- Update the fish
+			local fishData = getFishData(fish.fishType)
 			fish:update(
 				deltaTime,
 				currentTime,
@@ -415,9 +445,9 @@ local function updateFishFollow(deltaTime: number): ()
 				getRandomCylinderPositionRelativeToPlayer,
 				getPositionFromCylindrical,
 				getAlgaeHeight,
-				FISH_SPEED,
-				ROTATION_TWEEN_DURATION,
-				STILL_SPOT_UPDATE_INTERVAL
+				fishData.MoveSpeed,
+				Dictionary.FishFollow.RotationTweenDuration,
+				Dictionary.FishFollow.StillSpotUpdateInterval
 			)
 		end
 	end
@@ -544,39 +574,168 @@ function FishManager.spawnFish(fishType: string, sanctuaryName: string, bubbleNa
 	-- Parent the fish to the bubble
 	fishClone.Parent = bubble
 	
-	-- Create Fish object with initial position
+	-- Create Bubble object
+	local bubbleObject = Bubble.new(bubble)
+	
+	-- Create Fish object with initial position and bubble
 	local currentTime = tick()
 	local pos, radius, theta, yOffset = getRandomCylinderPositionRelativeToPlayer()
-	local fishObject = Fish.new(fishClone, pos, radius, theta, yOffset, currentTime)
+	local fishObject = Fish.new(fishClone, fishType, pos, radius, theta, yOffset, currentTime, bubbleObject)
 	
 	-- Add to spawned fish list
 	table.insert(spawnedFish, fishObject)
 	
-	print("Spawned " .. fishType .. " in " .. sanctuaryName .. ".Bubbles." .. bubbleName)
 	return fishClone
 end
 
 -- Spawn all fish for a sanctuary
--- For now, spawns two BrickFish in Bubble1 and Bubble2
--- Later this will spawn the fish that the player owns
+-- Iterates through the player's BubbleSlots from save data and spawns fish accordingly
 function FishManager.spawnAllFish(sanctuaryName: string): ()
-	-- For now, spawn two BrickFish in Bubble1 and Bubble2
-	-- Later this will iterate through the player's owned fish
-	FishManager.spawnFish("BrickFish", sanctuaryName, "Bubble1")
-	FishManager.spawnFish("BrickFish", sanctuaryName, "Bubble2")
+	-- Create and store the sanctuary object
+	local sanctuariesFolder = Workspace:FindFirstChild("Sanctuaries")
+	if not sanctuariesFolder then
+		warn("Sanctuaries folder not found in Workspace")
+		return
+	end
+	
+	local sanctuaryModel = sanctuariesFolder:FindFirstChild(sanctuaryName)
+	if not sanctuaryModel then
+		warn("Sanctuary not found: " .. sanctuaryName)
+		return
+	end
+	
+	playerSanctuary = Sanctuary.new(sanctuaryName, sanctuaryModel, nil, true)
+	if not playerSanctuary then
+		warn("Failed to create Sanctuary object for: " .. sanctuaryName)
+		return
+	end
+	
+	-- Iterate through player's BubbleSlots and spawn fish
+	for slotNumber, slotData in pairs(playerBubbleSlots) do
+		if slotData and slotData.Fish then
+			local fishName = slotData.Fish
+			local bubbleName = "Bubble" .. tostring(slotNumber)
+			
+			-- Validate fish exists in Dictionary
+			if Dictionary.Fish[fishName] then
+				FishManager.spawnFish(fishName, sanctuaryName, bubbleName)
+			else
+				warn("[FishManager] Invalid fish name in slot " .. slotNumber .. ": " .. fishName)
+			end
+		end
+	end
 	
 	-- After all fish have spawned, release them from bubbles and start following
 	releaseFishFromBubbles()
 end
 
+-- Check if player has a claimed sanctuary
+function FishManager.hasClaimedSanctuary(): boolean
+	return playerSanctuary ~= nil
+end
+
+-- Check if player is on their claimed sanctuary
+function FishManager.isPlayerOnClaimedSanctuary(): boolean
+	if not playerSanctuary then
+		return false
+	end
+	
+	local character = player.Character
+	if not character then
+		return false
+	end
+	
+	-- Check if player's HumanoidRootPart is within the sanctuary hitbox
+	return SanctuaryHandler.isPlayerOnBase(character, playerSanctuary.sanctuaryName)
+end
+
+-- Internal function (for backwards compatibility with existing code)
+local function isPlayerOnClaimedSanctuary(): boolean
+	return FishManager.isPlayerOnClaimedSanctuary()
+end
+
+-- Start conversion process (called when player presses E on claimed sanctuary)
+function FishManager.startConversion(): ()
+	if not playerSanctuary then
+		return
+	end
+	
+	if not isPlayerOnClaimedSanctuary() then
+		return
+	end
+	
+	-- Don't start conversion if player has 0 algae
+	if playerAlgae <= 0 then
+		return
+	end
+	
+	-- Start idle/cooldown fish collecting (only as many as algae available)
+	-- Each fish can collect up to RawConvertAmount per trip
+	local algaeAvailable = playerAlgae
+	for _, fish in ipairs(spawnedFish) do
+		local rawConvertAmount = getFishData(fish.fishType).RawConvertAmount
+		if (fish.state == "idle" or fish.state == "cooldown") and algaeAvailable > 0 then
+			fish:setState("collecting", tick(), nil)
+			-- Each fish can collect up to RawConvertAmount, so reserve that amount
+			local reservedAmount = math.min(rawConvertAmount, algaeAvailable)
+			algaeAvailable = algaeAvailable - reservedAmount
+		end
+	end
+end
+
+-- Check if any fish are currently converting (in collecting, returning, or converting state)
+function FishManager.isConverting(): boolean
+	for _, fish in ipairs(spawnedFish) do
+		if fish.state == "collecting" or fish.state == "returning" or fish.state == "converting" then
+			return true
+		end
+	end
+	return false
+end
+
+-- Refund all algae stored in fish back to player's bag
+-- This is called when conversion stops (via toggle or walking off sanctuary)
+function FishManager.refundAllAlgae(): ()
+	local totalAlgaeToReturn = 0
+	for _, fish in ipairs(spawnedFish) do
+		-- Collect stored algae from all fish (regardless of state)
+		if fish.storedAlgae and fish.storedAlgae > 0 then
+			totalAlgaeToReturn = totalAlgaeToReturn + fish.storedAlgae
+			fish.storedAlgae = 0 -- Clear stored algae
+		end
+	end
+	
+	-- Return all collected algae to the player
+	if totalAlgaeToReturn > 0 then
+		local harvestEvent = remotes:WaitForChild("HarvestPacket")
+		local packet = Packet.new(totalAlgaeToReturn, 0) -- Positive algae (add back), no essence
+		harvestEvent:FireServer(packet)
+	end
+end
+
+-- Stop conversion process (sets all converting fish to idle and returns stored algae to player)
+function FishManager.stopConversion(): ()
+	-- Refund all stored algae back to player
+	FishManager.refundAllAlgae()
+	
+	-- Reset all converting fish to idle
+	for _, fish in ipairs(spawnedFish) do
+		if fish.state == "collecting" or fish.state == "returning" or fish.state == "converting" then
+			fish:setState("idle", tick(), nil)
+		end
+	end
+end
+
 -- Cleanup function to stop following when needed
 function FishManager.shutdown(): ()
 	stopFollowSystem()
+	TokenManager.clearAllTokens()
 	-- Clean up all fish objects
 	for _, fishObject in ipairs(spawnedFish) do
 		fishObject:destroy()
 	end
 	spawnedFish = {}
+	playerSanctuary = nil
 end
 
 return FishManager

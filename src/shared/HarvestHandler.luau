@@ -22,9 +22,9 @@ function HarvestHandler.isPlayerTouchingCoral(character: Model): (boolean, BaseP
 	for _, reef in ipairs(reefsFolder:GetChildren()) do
 		if reef:IsA("Folder") or reef:IsA("Model") then
 			-- Get all BaseParts from the reef (excluding ReefHitbox)
-			for _, descendant in ipairs(reef:GetDescendants()) do
+	for _, descendant in ipairs(reef:GetDescendants()) do
 				if descendant:IsA("BasePart") and descendant.Name ~= "ReefHitbox" then
-					table.insert(reefParts, descendant)
+			table.insert(reefParts, descendant)
 				end
 			end
 		end

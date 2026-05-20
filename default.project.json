@@ -4,8 +4,14 @@
     "$className": "DataModel",
 
     "ReplicatedStorage": {
+      "Fish": {
+        "$className": "Folder"
+      },
       "Shared": {
         "$path": "src/shared"
+      },
+      "Tokens": {
+        "$className": "Folder"
       },
       "Remotes": {
         "$className": "Folder",
@@ -17,6 +23,9 @@
         },
         "ClaimSanctuary": {
           "$className": "RemoteFunction"
+        },
+        "AdminChatResponse": {
+          "$className": "RemoteEvent"
         }
       }
     },

@@ -3,44 +3,82 @@
 
 local SanctuaryHandler = {}
 
--- Check if player character is touching a specific base part
-function SanctuaryHandler.isPlayerOnBase(character: Model, basePart: BasePart): boolean
-	if not character or not basePart then
+-- Get sanctuary hitbox part by sanctuary name
+-- The hitbox should be a BasePart in the sanctuary model (e.g., "BaseHitbox")
+function SanctuaryHandler.getSanctuaryHitbox(sanctuaryName: string): BasePart?
+	local Workspace = game:GetService("Workspace")
+	local sanctuariesFolder = Workspace:FindFirstChild("Sanctuaries")
+	if not sanctuariesFolder then
+		return nil
+	end
+	
+	local sanctuary = sanctuariesFolder:FindFirstChild(sanctuaryName)
+	if not sanctuary then
+		return nil
+	end
+	
+	-- Look for a hitbox part (could be named "BaseHitbox", "Hitbox", etc.)
+	local hitbox = sanctuary:FindFirstChild("BaseHitbox")
+	if not hitbox then
+		hitbox = sanctuary:FindFirstChild("Hitbox")
+	end
+	
+	if hitbox and hitbox:IsA("BasePart") then
+		return hitbox
+	end
+	
+	return nil
+end
+
+-- Check if player character's HumanoidRootPart is within the sanctuary hitbox
+function SanctuaryHandler.isPlayerOnBase(character: Model, sanctuaryName: string): boolean
+	if not character or not sanctuaryName then
 		return false
 	end
 	
-	-- R15 leg part names
-	local legPartNames = {
-		"LeftUpperLeg",
-		"LeftLowerLeg",
-		"LeftFoot",
-		"RightUpperLeg",
-		"RightLowerLeg",
-		"RightFoot",
-	}
+	local humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
+	if not humanoidRootPart or not humanoidRootPart:IsA("BasePart") then
+		return false
+	end
 	
-	-- Use GetPartsInPart to check if player's leg parts are touching the base
+	-- Get the hitbox for this sanctuary
+	local hitbox = SanctuaryHandler.getSanctuaryHitbox(sanctuaryName)
+	if not hitbox then
+		return false
+	end
+	
+	-- Method 1: Use GetPartsInPart for reliable collision detection
 	local overlapParams = OverlapParams.new()
 	overlapParams.FilterDescendantsInstances = {character}
 	overlapParams.FilterType = Enum.RaycastFilterType.Exclude
 	
-	-- Check each leg part
-	for _, partName in ipairs(legPartNames) do
-		local legPart = character:FindFirstChild(partName)
-		if legPart and legPart:IsA("BasePart") then
-			local overlapping = workspace:GetPartsInPart(legPart, overlapParams)
+	-- Check if HumanoidRootPart overlaps with the hitbox
+	local overlapping = workspace:GetPartsInPart(humanoidRootPart, overlapParams)
 			for _, part in ipairs(overlapping) do
-				if part == basePart then
+		if part == hitbox then
 					return true
 				end
 			end
-		end
+	
+	-- Method 2: Fallback to bounding box check if GetPartsInPart doesn't work
+	local humanoidPosition = humanoidRootPart.Position
+	local hitboxCFrame = hitbox.CFrame
+	local hitboxSize = hitbox.Size
+	
+	-- Convert player position to hitbox's local space
+	local localPosition = hitboxCFrame:PointToObjectSpace(humanoidPosition)
+	
+	-- Check if position is within hitbox bounds (with small tolerance)
+	if math.abs(localPosition.X) <= (hitboxSize.X / 2) + 0.1
+		and math.abs(localPosition.Y) <= (hitboxSize.Y / 2) + 0.1
+		and math.abs(localPosition.Z) <= (hitboxSize.Z / 2) + 0.1 then
+		return true
 	end
 	
 	return false
 end
 
--- Get sanctuary base part by sanctuary name
+-- Get sanctuary base part by sanctuary name (kept for backwards compatibility)
 function SanctuaryHandler.getSanctuaryBase(sanctuaryName: string): BasePart?
 	local Workspace = game:GetService("Workspace")
 	local sanctuariesFolder = Workspace:FindFirstChild("Sanctuaries")
@@ -53,7 +91,7 @@ function SanctuaryHandler.getSanctuaryBase(sanctuaryName: string): BasePart?
 		return nil
 	end
 	
-	local base = sanctuary:FindFirstChild("base")
+	local base = sanctuary:FindFirstChild("Base")
 	if base and base:IsA("BasePart") then
 		return base
 	end
